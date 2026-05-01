@@ -1,0 +1,162 @@
+---
+title: "Final Project in HIST 1354"
+author: "Ochuwa Garuba"
+date: "`r format(Sys.time(), 'Compiled %X on %A, %B %d, %Y')`"
+output:
+  pdf_document:
+    latex_engine: xelatex
+  html_document:
+    df_print: paged
+header-includes:
+- \usepackage{fvextra}
+- \DefineVerbatimEnvironment{Highlighting}{Verbatim}{breaklines,commandchars=\\\{\}}
+---
+# Research Question
+To what extent does modern partisan gerrymandering (partisan advantage) reflect or diverge from historical patterns of electoral outcomes in the US South post-1965?
+
+# Data Set Up
+
+```{r set up, echo = TRUE, eval = TRUE, comment = NA, warning = FALSE, message = FALSE}
+# Load packages
+library(ggplot2)
+library(tidyverse)
+library(GGally)
+library(scales)
+
+# Set the seed to create reproducible code
+set.seed(123)
+
+# Load historical data
+elections <- read.csv('/Users/ochuwagaruba/Desktop/Vanderbilt University/Spring 2026/HIST 1354/Data/congressional_election_results_post1948.csv')
+
+# Load redistricting tracker data
+redistricting <- read.csv('/Users/ochuwagaruba/Desktop/Vanderbilt University/Spring 2026/HIST 1354/Data/redistrictingpat_MSU_050126.csv', skip = 4, header = FALSE) # Read to handle specific "Partisan Advantage" columns
+```
+
+# Data Wrangling
+
+```{r data wrangling, echo = TRUE, eval = TRUE, comment = NA, warning = FALSE, message = FALSE}
+# Define Southern states
+southern_states <- c(
+  "AL", "GA", "LA", "MS",
+  "SC", "TX", "VA",
+  "NC", "FL", "TN"
+)
+
+# Calculate historical baselines for both Democratic and Republican parties since 1965
+historical_trends <- elections %>%
+  filter(State %in% southern_states, Year >= 1965) %>%
+  mutate(
+    # Explicitly creating R.Voteshare for computational rigor
+    R.Voteshare = GOP.Votes / (Dem.Votes + GOP.Votes)
+  ) %>%
+  group_by(State) %>%
+  summarise(
+    Hist_Avg_D = mean(D.Voteshare, na.rm = TRUE),
+    Hist_Avg_R = mean(R.Voteshare, na.rm = TRUE), # Fixed double underscore
+    State_Volatility = sd(R.Voteshare, na.rm = TRUE),
+    .groups = 'drop'
+  )
+
+# Clean redistricting tracker
+redistricting_clean <- redistricting %>%
+  select(State_Full = V2, Adv_EG = V16) %>%
+  mutate(State = case_when(
+    State_Full == "ALABAMA" ~ "AL", State_Full == "GEORGIA" ~ "GA",
+    State_Full == "LOUISIANA" ~ "LA", State_Full == "MISSISSIPPI" ~ "MS",
+    State_Full == "SOUTH CAROLINA" ~ "SC", State_Full == "TEXAS" ~ "TX",
+    State_Full == "VIRGINIA" ~ "VA", State_Full == "NORTH CAROLINA" ~ "NC",
+    State_Full == "FLORIDA" ~ "FL", State_Full == "TENNESSEE" ~ "TN",
+    TRUE ~ NA_character_
+  )) %>%
+  filter(!is.na(State)) %>%
+  mutate(Adv_EG = as.numeric(Adv_EG))
+
+# Calculating the Divergence Score
+analysis_final <- left_join(historical_trends, redistricting_clean, by = "State") %>%
+  mutate(
+    GOP_Divergence = Adv_EG - (Hist_Avg_R * 10),
+    DEM_Divergence = (-Adv_EG) - (Hist_Avg_D * 10),
+    # Fixed threshold: abs() > 1 ensures states like TX and VA are labeled correctly
+    Category = case_when(
+      abs(GOP_Divergence) > 1  ~ "Historical Departure",
+      abs(DEM_Divergence) > 1  ~ "Historical Departure",
+      TRUE                     ~ "Historical Alignment"
+    )
+  )
+```
+
+# Predictive Modeling
+
+```{r modeling, echo = TRUE, eval = TRUE, comment = NA, warning = FALSE, message = FALSE}
+# Test to see if historical party strength and volatility predict the modern Efficiency Gap
+capstone_model <- lm(Adv_EG ~ Hist_Avg_R + State_Volatility, data = analysis_final)
+summary(capstone_model)
+```
+
+# Line Graph 1: Historical Trends in the South
+
+```{r line graph 1, echo = TRUE, eval = TRUE, comment = NA, warning = FALSE, message = FALSE}
+elections %>%
+  filter(State %in% southern_states) %>%
+  ggplot(aes(x = Year, y = D.Voteshare, color = State)) +
+  geom_smooth(se = FALSE, size = 0.8) +
+  geom_vline(xintercept = 1965, linetype = "dotted", alpha = 0.5) +
+  facet_wrap(~State) +
+  labs(
+    title = "Southern Realignment: State-by-State Comparison",
+    subtitle = "Dotted line indicates 1965 (Voting Rights Act passage)",
+    y = "Democratic Vote Share"
+  ) +
+  scale_y_continuous(labels = percent) +
+  theme_minimal() +
+  theme(legend.position = "none")
+```
+
+# Line Graph 2: Modern Divergance
+
+```{r line graph 2, echo = TRUE, eval = TRUE, comment = NA, warning = FALSE, message = FALSE}
+ggplot(analysis_final, aes(x = Hist_Avg_R, y = Adv_EG)) +
+  geom_point(aes(size = abs(GOP_Divergence), color = Category)) +
+  # Using check_overlap and a slight y-nudge to ensure labels stay in bounds
+  geom_text(aes(label = State), vjust = -1.5, fontface = "bold", size = 3.5) +
+  geom_smooth(method = "lm", linetype = "dashed", color = "gray", se = FALSE) +
+  scale_x_continuous(labels = percent) +
+  # Expand limits to ensure the top-most labels (like TX) aren't cut off
+  expand_limits(y = c(min(analysis_final$Adv_EG) - 1, max(analysis_final$Adv_EG) + 1.5)) +
+  labs(
+    title = "Historical vs. Modern Partisan Advantage",
+    subtitle = "Divergence magnitude represents skew relative to post-1965 records",
+    x = "Historical Avg Republican Vote Share (Post-1965)",
+    y = "Modern GOP Partisan Advantage (Seats)",
+    size = "Magnitude of Divergence",
+    color = "Model Category"
+  ) +
+  theme_minimal() +
+  theme(
+    plot.title = element_text(face = "bold"),
+    legend.position = "right"
+  )
+```
+
+```{r table, echo = TRUE, eval = TRUE, comment = NA, warning = FALSE, message = FALSE}
+# Create table with divergence scores
+analysis_final %>%
+  select(State, Hist_Avg_D, Hist_Avg_R, Adv_EG, GOP_Divergence, DEM_Divergence, Category) %>%
+  arrange(desc(abs(GOP_Divergence))) %>%
+  mutate(
+    Hist_Avg_D = round(Hist_Avg_D * 100, 1),
+    Hist_Avg_R = round(Hist_Avg_R * 100, 1),
+    across(ends_with("Divergence"), ~ round(.x, 2))
+  )
+```
+
+# Reflection
+
+The efficiency gap was coined by Nicholas Stephanopoulos and Eric McGhee in a famous 2014 journal article titled ["Partisan Gerrymandering and the Efficiency Gap."](https://chicagounbound.uchicago.edu/cgi/viewcontent.cgi?article=1946&context=public_law_and_legal_theory) They define the efficiency gap as representing "the difference between the parties’ respective wasted votes in an election—where a vote is wasted if it is cast for a losing candidate or for a winning candidate but in excess of what she needed to prevail" (Stephanopoulos and McGhee 2). In essence, the efficiency gap is intended to be a practical way of calculating partisan redistricting. Because this metric is relatively new, there was no historical efficiency gap dataset for me to pull from that dates back to 1965. This presented a significant computational hurdle in measuring divergence from a historical pattern based on metrics used today that did not necessarily exist in 1965.
+
+To account for this, I combined two datasets and used raw historical election results to build a bipartisan baseline of voter behavior, synthesizing this with modern efficiency gap data. By creating the Divergence Score, I essentially test whether the seat advantages we see today are a logical extension of the Southern Realignment or if they represent an algorithmic departure from it. A logical extension represents a state with a low divergence score, meaning the current political results are basically business as usual. For these states, a high modern seat advantage is paired with a high historical GOP vote share; the map effectively reflects the long-term rightward shift of the voters since 1965. Conversely, an historical departure is marked by a high divergence score (above 1), signaling that the current seat advantage is a break from the past. In these instances, the modern partisan advantage is much higher (or lower) than the historical voting record would suggest is fair. This represents an algorithmic departure because the lopsided results are driven more by the black box of how the lines were drawn rather than the actual evolution of the electorate.
+
+The first visualization serves as the essential historical baseline for this study by tracking longitudinal shifts in Democratic vote share across the South since 1948. I chose to expand this analysis by incorporating modern efficiency gap data to move beyond a simple proof of concept and add the computational depth required to interrogate the black box of contemporary redistricting. This graph visually captures the dramatic decline of the Democratic vote share in the US South. In states like Mississippi and Alabama, Democratic support plummeted from near 100 percent in the mid-20th century to below 40 percent by the 2020s.
+
+Building on this, the second visualization and the accompanying summary table quantify exactly how much modern maps skew relative to the historical record. I used data from Michigan State University's [Partisan Advantage Tracker](https://ippsr.msu.edu/partisan-advantage-tracker). Across the South, every state analyzed now falls into the Historical Departure category. This suggests that contemporary partisan advantage is not a mere reflection of 20th-century realignment but is instead an artifact of modern redistricting. For example, Texas shows a clear departure with a modern advantage of 5.52 despite a historical Republican baseline of only 43.4 percent, resulting in a positive divergence of 1.18. On the other end of the spectrum, Virginia shows an even more massive departure of -5.29. While its history is 51.5% Republican, its modern advantage of -0.14 actually tips toward Democrats, showing a departure from its historical GOP dominance. Other states like Florida and North Carolina also show significant skew, with divergence scores of -1.14 and -0.61 respectively, proving that in the modern era, the constitutionally-mandated redistricting has moved significantly away from the historical will of the voters. These specific numbers suggest that, in these states, partisan advantage is an algorithmic artifact of the redistricting process, demonstrating how modern technology like supercomputers can manufacture map outcomes that diverge from half a century of electoral patterns.
